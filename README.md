@@ -1,56 +1,71 @@
-# ClearC
+<p align="center">
+  <img src="docs/clearc-cover.webp" alt="ClearC 封面：深蓝背景上的青色硬盘" width="900">
+</p>
 
-便携式 Windows C 盘清理工具。提供简体中文和 English 界面，可在右上角切换。
+<h1 align="center">ClearC</h1>
 
-## 使用
+<p align="center">便携式 Windows C 盘清理工具，支持清理预览、大文件定位和系统维护。</p>
 
-1. 解压发行包并运行 `ClearC.exe`。适用于装有 .NET Framework 4.8 或 4.8.1 的 Windows 10/11。程序为 AnyCPU，使用系统里的 Framework。常规扫描无需管理员权限。
-2. 点击 **扫描 C 盘**。默认勾选达到最短保留期的用户临时文件和浏览器缓存。选中某行，再点击 **预览文件** 可查看路径、大小和跳过数量，也可导出候选清单。
-3. 勾选所需类别，点击 **清理所选**。确认后会永久删除这批扫描过且复核成功的文件。结果中会显示已删除项的逻辑大小、跳过项和操作期间 C 盘可用空间的变化。停止后已经删除的文件会保持删除状态。
-4. **大文件** 页可查找 100 MiB 起、按大小排列的前 100 项，支持打开所在文件夹和导出清单。
-5. **系统工具** 提供 C 盘回收站查询与清空、Windows 存储设置、已安装应用、磁盘清理和 DISM 组件维护。磁盘清理中的 **清理系统文件** 可查看更新清理、传递优化和旧版 Windows 安装等选项，实际项目取决于系统。DISM 会请求 UAC，仅作用于位于 C 盘的当前 Windows 系统。
+<p align="center">
+  <strong>简体中文</strong> · <a href="README.en.md">English</a>
+  <br>
+  <strong><a href="https://github.com/Philia093bhz/ClearC/releases/latest">下载 Windows 便携版</a></strong> · <a href="https://github.com/Philia093bhz/ClearC/actions/workflows/windows.yml">Windows 构建与测试</a> · <a href="LICENSE">MIT 许可证</a>
+</p>
+
+## 快速开始
+
+1. 从[发行页](https://github.com/Philia093bhz/ClearC/releases/latest)下载便携版 ZIP，解压后运行 `ClearC.exe`。适用于装有 .NET Framework 4.8 或 4.8.1 的 Windows 10/11，常规扫描无需管理员权限。
+2. 点击 **扫描 C 盘**。选中分类后点击 **预览文件**，即可查看文件路径、大小和跳过数量，也可导出候选清单。默认勾选达到保留期的用户临时文件和浏览器缓存。
+3. 勾选分类并点击 **清理所选**。确认后会永久删除复核成功的候选文件。结果页分别显示文件逻辑大小和 C 盘可用空间的变化。停止操作时，已经删除的文件不会恢复。
+
+程序右上角可切换简体中文与 English。v1.0.0 便携包约 56 KiB，程序未做数字签名。
+
+## 功能
+
+| 功能 | 可执行的操作 |
+| --- | --- |
+| 分类清理 | 预览并清理临时文件、浏览器及应用缓存、缩略图、着色器缓存、崩溃转储、归档日志和开发工具下载缓存。 |
+| 大文件 | 列出 C 盘上至少 100 MiB 的前 100 个最大可访问文件，支持打开所在文件夹和导出清单。 |
+| 系统工具 | 查看或清空 C 盘回收站，打开 Windows 存储设置、已安装应用和磁盘清理，并通过 DISM 分析或清理组件存储。 |
+
+在 Windows 磁盘清理中点击 **清理系统文件**，可查看更新清理、传递优化和旧版 Windows 安装等可用项目。DISM 需要管理员授权，仅用于安装在 C 盘上的当前 Windows 系统。
+
+<details>
+<summary>清理范围与保留期</summary>
 
 | 直接清理范围 | 最短保留期 |
 | --- | ---: |
 | 用户临时文件、Chromium 和 Firefox 网页缓存 | 2 天 |
-| 图形与着色器缓存、资源管理器缩略图、Discord 和 VS Code 缓存 | 2 天 |
+| 图形和着色器缓存、资源管理器缩略图、Discord 与 VS Code 缓存 | 2 天 |
 | Windows 临时文件、WER 错误报告和崩溃转储 | 7 天 |
 | npm、pip 和 NuGet 下载缓存 | 7 天 |
-| 归档 CBS 日志 | 14 天 |
+| 归档 CBS 维护日志 | 14 天 |
 
-直接清理采用预设路径，保留目录本身。创建或修改时间处于保留期内的文件会保留。多硬链接、重解析点、离线、只读、系统、锁定、缺少权限和无法核验的文件会跳过。启用的浏览器规则覆盖常规配置目录中的网页、代码和图形缓存。浏览历史、登录数据、密码、Cookie、注册表、文档、下载目录、Windows Installer 和驱动仓库不在直接清理范围内。自定义用户资料路径如果离开 C 盘或当前用户目录，对应规则会跳过。
+直接清理保留目录本身，并在删除前使用系统文件句柄复核身份和路径。创建或修改时间仍在保留期内的文件会保留。工具跳过多硬链接、重解析点、离线文件、只读或系统文件，以及处于占用状态、缺少权限或无法复核的文件。
 
-每类扫描保留最多 25,000 个候选，达到上限时界面会提示可再次扫描。磁盘压缩、并发写入、文件仍被其它进程持有等因素会影响实际释放空间。系统功能使用 Windows 自己的界面或命令。源代码与应用没有遥测或自动更新逻辑。构建产物无 Authenticode 签名。
+浏览历史、登录数据、密码、Cookie、注册表、文档、下载目录、Windows Installer 与驱动仓库不在直接清理范围内。浏览器规则覆盖常规配置目录中的网页、代码和图形缓存；自定义用户资料路径如果离开 C 盘或当前用户目录，对应规则会跳过。
 
-## English
+每类扫描最多保留 25,000 个候选，达到上限后可再次扫描。磁盘压缩、并发写入和其它进程持有文件等因素会影响实际释放空间。程序没有遥测或自动更新逻辑。
 
-ClearC is a portable Windows C: drive cleaner. Run `ClearC.exe` on Windows 10/11 with .NET Framework 4.8 or 4.8.1. Use the top-right button to switch languages.
+</details>
 
-- **Cleanup** previews known temporary files, browser and app caches, shader caches, thumbnails, Windows Error Reporting files, dumps, archived servicing logs and developer download caches. The default selection covers aged user temporary files and browser caches. Categories retain files created or updated within the last 2, 7 or 14 days. Review the preview and confirm before permanent removal.
-- **Large files** lists the 100 largest accessible files of at least 100 MiB. Open their containing folders or export a text report.
-- **Windows tools** includes the C: Recycle Bin, Storage settings, Installed apps, Disk Cleanup and DISM. Use **Clean up system files** in Disk Cleanup for the options exposed by Windows, such as Windows Update Cleanup, Delivery Optimization or previous installations. DISM requests elevation and is only available when Windows is installed on C:.
+## 构建与测试
 
-Direct cleanup checks file identity and path on the opened handle, skips hard links and reparse points, and limits each category to 25,000 candidates per scan. Logical bytes and observed free-space changes are reported separately. ClearC includes no telemetry or automatic update mechanism. The executable is unsigned.
-
-## Build and test / 构建与测试
-
-Requires .NET SDK 8 or later. Build the executable with:
+需要 .NET SDK 8 或更高版本。在仓库根目录运行以下命令。
 
 ```powershell
 dotnet build ClearC.csproj -c Release
 ```
 
-The portable executable is `bin/Release/net48/ClearC.exe`. Run the fixture tests on Windows with LocalAppData on C:
+便携程序位于 `bin/Release/net48/ClearC.exe`。在 LocalAppData 位于 C 盘的 Windows 环境中运行测试。
 
 ```powershell
 dotnet build tests/ClearC.Tests.csproj -c Release
 .\tests\bin\Release\net48\ClearC.Tests.exe
 ```
 
-The fixture uses a unique directory under the current user's LocalAppData. It exercises scanning, overlapping rules, links, locked files, changed files and cancellation. The bundled GitHub Actions workflow builds ClearC and runs the fixture on Windows.
+测试会在当前用户的 LocalAppData 下创建独立目录，覆盖扫描、规则重叠、文件链接、占用、变更和取消操作。[GitHub Actions](https://github.com/Philia093bhz/ClearC/actions/workflows/windows.yml) 自动在 Windows 上运行同一套验证。
 
-Microsoft documentation: [Disk Cleanup](https://learn.microsoft.com/windows-server/administration/windows-commands/cleanmgr), [component store cleanup](https://learn.microsoft.com/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder), [installed .NET Framework versions](https://learn.microsoft.com/dotnet/framework/install/on-windows-and-server).
+Microsoft 文档 · [磁盘清理](https://learn.microsoft.com/windows-server/administration/windows-commands/cleanmgr) · [组件存储清理](https://learn.microsoft.com/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder) · [.NET Framework 版本](https://learn.microsoft.com/dotnet/framework/install/on-windows-and-server)
 
-## License / 许可证
-
-MIT.
+ClearC 使用 [MIT 许可证](LICENSE)。
