@@ -1,0 +1,31 @@
+name: Windows build and tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build portable executable
+        run: dotnet build ClearC.csproj -c Release -warnaserror
+      - name: Verify cleanup on isolated fixtures
+        run: |
+          dotnet build tests/ClearC.Tests.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\tests\bin\Release\net48\ClearC.Tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClearC-Windows
+          path: bin/Release/net48/ClearC.exe
+          if-no-files-found: error
