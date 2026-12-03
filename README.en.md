@@ -14,21 +14,26 @@
 
 ## Quick start
 
-1. Download the portable ZIP from the [release page](https://github.com/Philia093bhz/ClearC/releases/latest), extract it, and run `ClearC.exe`. ClearC targets Windows 10/11 with .NET Framework 4.8 or 4.8.1. Regular scans run without administrator privileges.
-2. Click **Scan C:**. Select a category and click **Preview files** to see paths, sizes, and skip counts or export the list. Aged user temporary files and browser caches are selected by default.
-3. Check the categories you want and click **Clean selected**. Confirm to permanently remove candidates that pass verification. ClearC reports logical file sizes and the observed change in C: free space separately. Stopping cleanup leaves files already deleted in that state.
+1. Download the portable ZIP from the [release page](https://github.com/Philia093bhz/ClearC/releases/latest), extract it, and run `ClearC.exe`. ClearC targets Windows 10/11 with .NET Framework 4.8 or 4.8.1.
+2. Click **Clean now** on the Home tab to scan and permanently remove aged user temporary files and browser caches. The report breaks down what was removed and what was skipped.
+3. Click **Scan for deep cleanup** to include more cache categories, then confirm the proposed cleanup once. Open **Advanced cleanup** to preview, export, or choose categories individually.
 
-Use the top-right button to switch between Simplified Chinese and English. The v1.0.0 portable ZIP is about 56 KiB. The executable is unsigned.
+Switch between English and Simplified Chinese using the top-right button. Regular scans run without administrator privileges. The executable is unsigned.
 
 ## Features
 
 | Feature | What it does |
 | --- | --- |
-| Cleanup | Preview and remove temporary files, browser and app caches, thumbnails, shader caches, crash dumps, archived logs, and developer download caches. |
-| Large files | List the 100 largest accessible files on C: that are at least 100 MiB. Open their containing folders or export the list. |
-| Windows tools | Check or empty the C: Recycle Bin, open Windows Storage settings, Installed apps, and Disk Cleanup, or use DISM to analyze and clean the component store. |
+| Routine cleanup | Automatically processes aged user temporary files and browser caches. |
+| Deep cleanup | Adds app, thumbnail, shader, and developer download caches. Review a single summary after scanning. |
+| Advanced cleanup | Preview or export item lists. Old system temporary files, error reports, dumps, and archived system logs require explicit selection here. |
+| Space analyzer | Rank C: folders by logical size, visualize their share, drill down, and find the 100 largest accessible files of at least 100 MiB. |
+| Duplicates | In a selected C: folder, use SHA-256 to group same-size files of at least 1 MiB that have matching contents. Review or export the list. |
+| Windows tools | Check or empty the C: Recycle Bin, open Windows Storage settings, Installed apps, Disk Cleanup, and DISM. |
 
-Choose **Clean up system files** in Windows Disk Cleanup for available options such as Windows Update Cleanup, Delivery Optimization, and previous Windows installations. DISM requests elevation and operates on the running copy of Windows when it is installed on C:.
+The duplicate scan reads files and preserves every copy. Folder shares use scanned logical bytes. Compression, hard links and inaccessible files can affect how those totals correspond to actual disk use.
+
+Choose **Clean up system files** in Windows Disk Cleanup for available options such as Windows Update Cleanup, Delivery Optimization, and previous installations. DISM requests elevation and operates on the running copy of Windows when it is installed on C:.
 
 <details>
 <summary>Cleanup scope and retention</summary>
@@ -36,9 +41,9 @@ Choose **Clean up system files** in Windows Disk Cleanup for available options s
 | Direct cleanup scope | Minimum retention |
 | --- | ---: |
 | User temporary files and Chromium and Firefox web caches | 2 days |
-| Graphics and shader caches, Explorer thumbnails, Discord and VS Code caches | 2 days |
+| Graphics and shader caches, Explorer thumbnails, Discord, VS Code and other app caches | 2 days |
 | Windows temporary files, Windows Error Reporting files, and crash dumps | 7 days |
-| npm, pip, and NuGet download caches | 7 days |
+| npm, pip, NuGet, and Yarn download caches | 7 days |
 | Archived CBS servicing logs | 14 days |
 
 Direct cleanup preserves directories and verifies file identity and path against the open Windows file handle before deletion. Files are retained if their creation or modification time is within the retention period. ClearC skips files with multiple hard links, reparse points, offline files, read-only and system files, and files that are locked, inaccessible, or unverifiable.
@@ -64,7 +69,11 @@ dotnet build tests/ClearC.Tests.csproj -c Release
 .\tests\bin\Release\net48\ClearC.Tests.exe
 ```
 
-The tests use an isolated directory under the current user's LocalAppData and cover scanning, overlapping rules, links, locked files, changed files, and cancellation. [GitHub Actions](https://github.com/Philia093bhz/ClearC/actions/workflows/windows.yml) runs the same checks on Windows.
+The tests use an isolated directory under the current user's LocalAppData and cover automatic cleanup presets, space accounting, duplicate contents, links, locked files, changed files, and cancellation. [GitHub Actions](https://github.com/Philia093bhz/ClearC/actions/workflows/windows.yml) runs the same checks on Windows.
+
+## Design references
+
+Cleanup categories and individual rules draw on [C Cleaner Plus](https://github.com/Kiowx/c_cleaner_plus) and [BleachBit](https://www.bleachbit.org/features). Folder shares and drill-down draw on [WinDirStat](https://windirstat.net/), [SquirrelDisk](https://github.com/adileo/squirreldisk), and [Bytopsy](https://bytopsy.com/). Duplicate discovery draws on [Czkawka/Krokiet](https://github.com/qarmin/czkawka).
 
 Microsoft documentation · [Disk Cleanup](https://learn.microsoft.com/windows-server/administration/windows-commands/cleanmgr) · [Component store cleanup](https://learn.microsoft.com/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder) · [.NET Framework versions](https://learn.microsoft.com/dotnet/framework/install/on-windows-and-server)
 

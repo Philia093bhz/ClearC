@@ -21,11 +21,22 @@ namespace ClearC
         private static readonly Color Accent = Color.FromArgb(0, 101, 105);
 
         private readonly Label freeSpace = new Label(), capacity = new Label(), status = new Label(),
-            selection = new Label(), ruleDetails = new Label();
+            selection = new Label(), ruleDetails = new Label(), homeSummary = new Label(), homeResult = new Label();
         private readonly ProgressBar meter = new ProgressBar(), work = new ProgressBar();
         private readonly TabControl tabs = new TabControl();
+        private readonly TabPage homeTab = new TabPage();
         private readonly TabPage cleanupTab = new TabPage(), largeTab = new TabPage(), systemTab = new TabPage();
-        private readonly ListView groups = new ListView(), large = new ListView();
+        private readonly ListView groups = new ListView(), large = new ListView(),
+            folders = new ListView(), duplicates = new ListView();
+        private readonly TabControl spaceTabs = new TabControl();
+        private readonly TabPage folderPage = new TabPage(), filePage = new TabPage(), duplicatePage = new TabPage();
+        private readonly Button drillDown = MakeButton(), parentFolder = MakeButton(), findDuplicates = MakeButton(true),
+            duplicateDetails = MakeButton(), saveDuplicates = MakeButton();
+        private readonly Label duplicateSummary = new Label();
+        private readonly Button quick = MakeButton(true), deep = MakeButton(), cleanupReport = MakeButton(),
+            advanced = MakeButton();
+        private readonly Label quickTitle = new Label(), quickInfo = new Label(),
+            deepTitle = new Label(), deepInfo = new Label();
         private readonly Button language = MakeButton(), scan = MakeButton(true), clean = MakeButton(true),
             recommended = MakeButton(), details = MakeButton(), cancel = MakeButton(),
             findLarge = MakeButton(true), openFolder = MakeButton(), saveLarge = MakeButton();
@@ -38,6 +49,9 @@ namespace ClearC
         private bool rebuilding, systemOnC;
         private ScanGroup[] snapshot;
         private LargeResult largeResult;
+        private DuplicateResult duplicateResult;
+        private CleanupResult lastCleanup;
+        private long? lastSpaceChange;
         private CancellationTokenSource active;
         private bool canCancel;
         private Func<string> statusText;
@@ -62,7 +76,8 @@ namespace ClearC
 
             tabs.Dock = DockStyle.Fill;
             tabs.Margin = new Padding(16, 12, 16, 0);
-            tabs.TabPages.AddRange(new[] { cleanupTab, largeTab, systemTab });
+            tabs.TabPages.AddRange(new[] { homeTab, cleanupTab, largeTab, systemTab });
+            BuildHome();
             BuildCleanup();
             BuildLarge();
             BuildSystem();
@@ -84,6 +99,10 @@ namespace ClearC
             Controls.Add(shell);
 
             language.Click += (_, e) => { zh = !zh; Translate(); };
+            quick.Click += async (_, e) => await AutoClean(CleanupLevel.Quick);
+            deep.Click += async (_, e) => await AutoClean(CleanupLevel.Deep);
+            advanced.Click += (_, e) => tabs.SelectedTab = cleanupTab;
+            cleanupReport.Click += (_, e) => ShowCleanupReport();
             scan.Click += async (_, e) => await Scan();
             clean.Click += async (_, e) => await Clean();
             recommended.Click += (_, e) => SetRecommended();
@@ -92,11 +111,25 @@ namespace ClearC
             groups.ItemChecked += (_, e) => { if (!rebuilding) UpdateButtons(); };
             groups.SelectedIndexChanged += (_, e) => { if (!rebuilding) UpdateButtons(); };
             cancel.Click += (_, e) => Stop();
-            findLarge.Click += async (_, e) => await FindLarge();
+            findLarge.Click += async (_, e) => await FindLarge(Native.Drive);
+            drillDown.Click += async (_, e) => await DrillDown();
+            folders.DoubleClick += async (_, e) => await DrillDown();
+            parentFolder.Click += async (_, e) =>
+            {
+                if (largeResult != null && largeResult.Root.Length > Native.Drive.Length)
+                    await FindLarge(Path.GetDirectoryName(largeResult.Root));
+            };
             openFolder.Click += (_, e) => OpenLargeFolder();
             large.DoubleClick += (_, e) => OpenLargeFolder();
             large.SelectedIndexChanged += (_, e) => UpdateButtons();
-            saveLarge.Click += (_, e) => SaveText("ClearC-large-files.txt", LargeLines);
+            folders.SelectedIndexChanged += (_, e) => UpdateButtons();
+            duplicates.SelectedIndexChanged += (_, e) => UpdateButtons();
+            spaceTabs.SelectedIndexChanged += (_, e) => UpdateButtons();
+            findDuplicates.Click += async (_, e) => await FindDuplicates();
+            duplicateDetails.Click += (_, e) => ShowDuplicates();
+            duplicates.DoubleClick += (_, e) => ShowDuplicates();
+            saveLarge.Click += (_, e) => SaveText("ClearC-space.txt", LargeLines);
+            saveDuplicates.Click += (_, e) => SaveText("ClearC-duplicates.txt", DuplicateLines);
             recycleQuery.Click += async (_, e) => await QueryRecycle();
             recycleEmpty.Click += (_, e) => EmptyRecycle();
             storage.Click += (_, e) => Launch(() => Program.OpenSettings("ms-settings:storagesense"));
@@ -106,7 +139,7 @@ namespace ClearC
             dismClean.Click += async (_, e) => await CleanComponents();
 
             systemOnC = Native.OnDrive(Native.WindowsDirectory());
-            statusText = () => T("先扫描，再选择要清理的项目。", "Scan first, then choose what to clean.");
+            statusText = () => T("就绪", "Ready");
             Translate();
             Shown += (_, e) => RefreshSpace();
             FormClosing += (_, e) =>
@@ -199,6 +232,51 @@ namespace ClearC
             foreach (int width in widths) list.Columns.Add("", width);
         }
 
+        private void BuildHome()
+        {
+            var body = Grid(2, 5);
+            body.Padding = new Padding(16);
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 45));
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 181));
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 56));
+            body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            FormatLabel(homeSummary, Ink);
+            homeSummary.Font = new Font("Segoe UI", 15, FontStyle.Bold);
+            body.Controls.Add(homeSummary, 0, 0);
+            body.SetColumnSpan(homeSummary, 2);
+            body.Controls.Add(HomeCard(quickTitle, quickInfo, quick), 0, 1);
+            body.Controls.Add(HomeCard(deepTitle, deepInfo, deep), 1, 1);
+            var tools = Bar(advanced, cleanupReport);
+            body.Controls.Add(tools, 0, 2);
+            body.SetColumnSpan(tools, 2);
+            FormatLabel(homeResult, Muted);
+            body.Controls.Add(homeResult, 0, 3);
+            body.SetColumnSpan(homeResult, 2);
+            homeTab.Controls.Add(body);
+        }
+
+        private static Control HomeCard(Label title, Label description, Button action)
+        {
+            var card = Grid(1, 3);
+            card.Margin = new Padding(0, 0, 9, 9);
+            card.Padding = new Padding(12, 5, 12, 6);
+            card.BackColor = SystemInformation.HighContrast ? SystemColors.Control : Canvas;
+            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 41));
+            card.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            card.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
+            FormatLabel(title, Ink);
+            title.Font = new Font("Segoe UI", 12, FontStyle.Bold);
+            FormatLabel(description, Muted);
+            description.TextAlign = ContentAlignment.TopLeft;
+            card.Controls.Add(title, 0, 0);
+            card.Controls.Add(description, 0, 1);
+            card.Controls.Add(action, 0, 2);
+            return card;
+        }
+
         private void BuildCleanup()
         {
             var body = Grid(1, 4);
@@ -220,17 +298,63 @@ namespace ClearC
 
         private void BuildLarge()
         {
-            var body = Grid(1, 3);
+            var body = Grid(1, 4);
             body.Padding = new Padding(13);
             body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
-            body.Controls.Add(Bar(findLarge, openFolder, saveLarge), 0, 0);
+            body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            body.Controls.Add(Bar(findLarge, drillDown, parentFolder, openFolder, saveLarge), 0, 0);
+
+            spaceTabs.Dock = DockStyle.Fill;
+            FormatList(folders, 310, 110, 160);
+            folders.OwnerDraw = true;
+            folders.DrawColumnHeader += (_, e) => e.DrawDefault = true;
+            folders.DrawSubItem += DrawFolderShare;
             FormatList(large, 116, 575);
-            body.Controls.Add(large, 0, 1);
+            FormatList(duplicates, 75, 110, 135, 348);
+            folderPage.Controls.Add(folders);
+            filePage.Controls.Add(large);
+            duplicatePage.Controls.Add(duplicates);
+            spaceTabs.TabPages.AddRange(new[] { folderPage, filePage, duplicatePage });
+            body.Controls.Add(spaceTabs, 0, 1);
+            duplicateToolbar = Bar(findDuplicates, duplicateDetails, saveDuplicates);
+            body.Controls.Add(duplicateToolbar, 0, 2);
+
+            var summaries = new Panel { Dock = DockStyle.Fill };
             FormatLabel(largeSummary, Muted);
-            body.Controls.Add(largeSummary, 0, 2);
+            FormatLabel(duplicateSummary, Muted);
+            summaries.Controls.Add(largeSummary);
+            summaries.Controls.Add(duplicateSummary);
+            body.Controls.Add(summaries, 0, 3);
             largeTab.Controls.Add(body);
+        }
+
+        private FlowLayoutPanel duplicateToolbar;
+
+        private void DrawFolderShare(object sender, DrawListViewSubItemEventArgs e)
+        {
+            if (e.ColumnIndex != 2 || SystemInformation.HighContrast)
+            {
+                e.DrawDefault = true;
+                return;
+            }
+            e.DrawBackground();
+            var entry = (LargeFile)e.Item.Tag;
+            double share = largeResult == null || largeResult.TotalBytes == 0 ? 0.0
+                : (double)entry.Size / largeResult.TotalBytes;
+            int span = Math.Max(0, e.Bounds.Width - 62);
+            var track = new Rectangle(e.Bounds.Left + 6, e.Bounds.Top + (e.Bounds.Height - 8) / 2, span, 8);
+            using (var background = new SolidBrush(Color.FromArgb(212, 228, 236)))
+            using (var bar = new SolidBrush(Accent))
+            {
+                e.Graphics.FillRectangle(background, track);
+                track.Width = (int)(track.Width * share);
+                e.Graphics.FillRectangle(bar, track);
+            }
+            var text = new Rectangle(e.Bounds.Right - 50, e.Bounds.Top, 46, e.Bounds.Height);
+            TextRenderer.DrawText(e.Graphics, e.SubItem.Text, folders.Font, text, Ink,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         }
 
         private void BuildSystem()
@@ -264,8 +388,24 @@ namespace ClearC
         {
             Text = T("ClearC · C 盘清理", "ClearC · C: drive cleanup");
             language.Text = T("English", "简体中文");
-            cleanupTab.Text = T("清理", "Cleanup");
-            largeTab.Text = T("大文件", "Large files");
+            homeTab.Text = T("首页", "Home");
+            cleanupTab.Text = T("高级清理", "Advanced cleanup");
+            homeSummary.Text = T("清理 C 盘", "Clean your C: drive");
+            quickTitle.Text = T("日常清理", "Routine cleanup");
+            deepTitle.Text = T("深度清理", "Deep cleanup");
+            quickInfo.Text = T("自动扫描并永久删除符合保留规则的用户临时文件和浏览器缓存。点击即开始。",
+                "Scans and permanently removes aged user temporary files and browser caches in one step.");
+            deepInfo.Text = T("在日常清理基础上加入应用缓存、缩略图、着色器和开发工具下载缓存。扫描后确认一次。",
+                "Adds app, thumbnail, shader and developer download caches. Review one summary before cleanup.");
+            quick.Text = T("一键清理", "Clean now");
+            deep.Text = T("扫描深度清理", "Scan for deep cleanup");
+            advanced.Text = T("打开高级清理", "Open advanced cleanup");
+            cleanupReport.Text = T("查看上次清理报告", "View last cleanup report");
+            homeResult.Text = lastCleanup == null ? "" : CleanupSummary(lastCleanup, lastSpaceChange);
+            largeTab.Text = T("空间分析", "Space analyzer");
+            folderPage.Text = T("目录体积", "Folders");
+            filePage.Text = T("大文件", "Large files");
+            duplicatePage.Text = T("重复文件", "Duplicates");
             systemTab.Text = T("系统工具", "Windows tools");
             scan.Text = T("扫描 C 盘", "Scan C:");
             recommended.Text = T("选中推荐项", "Select recommended");
@@ -278,7 +418,19 @@ namespace ClearC
             groups.Columns[3].Text = T("扫描跳过", "Scan skips");
             large.Columns[0].Text = T("大小", "Size");
             large.Columns[1].Text = T("文件路径", "File path");
-            findLarge.Text = T("查找大文件", "Find large files");
+            folders.Columns[0].Text = T("文件夹", "Folder");
+            folders.Columns[1].Text = T("逻辑大小", "Logical size");
+            folders.Columns[2].Text = T("已扫描空间占比", "Share of scanned data");
+            duplicates.Columns[0].Text = T("份数", "Copies");
+            duplicates.Columns[1].Text = T("单份大小", "Each");
+            duplicates.Columns[2].Text = T("重复体积", "Extra bytes");
+            duplicates.Columns[3].Text = T("第一个文件", "First file");
+            findLarge.Text = T("扫描 C 盘空间", "Analyze C:");
+            drillDown.Text = T("分析选中目录", "Analyze folder");
+            parentFolder.Text = T("上一级", "Parent folder");
+            findDuplicates.Text = T("选择目录并查重", "Choose folder and find duplicates");
+            duplicateDetails.Text = T("查看重复组", "View group");
+            saveDuplicates.Text = T("导出重复清单", "Export duplicate list");
             openFolder.Text = T("打开所在文件夹", "Open containing folder");
             saveLarge.Text = T("导出清单", "Export list");
             recycleQuery.Text = T("查看 C 盘回收站", "Check C: Recycle Bin");
@@ -295,6 +447,7 @@ namespace ClearC
             systemGuard.Text = systemOnC ? "" : T("当前 Windows 不在 C 盘，DISM 入口已停用。", "DISM actions are unavailable because Windows is on another drive.");
             status.Text = statusText();
             RenderLargeSummary();
+            RenderDuplicateSummary();
             var selected = groups.SelectedIndices.Count == 0 ? -1 : groups.SelectedIndices[0];
             var checkedRows = groups.Items.Cast<ListViewItem>().Select(item => item.Checked).ToArray();
             RenderGroups(checkedRows, selected);
@@ -349,7 +502,7 @@ namespace ClearC
                             group.Files.Count.ToString("N0") + (group.Limited ? "+" : ""),
                             Bytes(group.Bytes), group.Skipped.ToString("N0") });
                         row.Tag = group;
-                        row.Checked = group.Files.Count > 0 && (checks != null && i < checks.Length ? checks[i] : group.Rule.Recommended);
+                        row.Checked = group.Files.Count > 0 && (checks != null && i < checks.Length ? checks[i] : group.Rule.Level == CleanupLevel.Quick);
                         groups.Items.Add(row);
                     }
                     if (groups.Items.Count > 0) groups.Items[Math.Max(0, Math.Min(selected, groups.Items.Count - 1))].Selected = true;
@@ -376,7 +529,7 @@ namespace ClearC
             foreach (ListViewItem item in groups.Items)
             {
                 var group = (ScanGroup)item.Tag;
-                item.Checked = group.Rule.Recommended && group.Files.Count > 0;
+                item.Checked = group.Rule.Level == CleanupLevel.Quick && group.Files.Count > 0;
             }
             rebuilding = false;
             UpdateButtons();
@@ -387,15 +540,31 @@ namespace ClearC
             bool idle = active == null;
             var chosen = CheckedGroups();
             ScanGroup group = SelectedGroup();
+            quick.Enabled = deep.Enabled = advanced.Enabled = idle;
+            cleanupReport.Enabled = idle && lastCleanup != null;
             scan.Enabled = findLarge.Enabled = recycleQuery.Enabled = recycleEmpty.Enabled = storage.Enabled = apps.Enabled =
                 diskCleanup.Enabled = language.Enabled = idle;
             dismAnalyze.Enabled = dismClean.Enabled = idle && systemOnC;
             recommended.Enabled = idle && snapshot != null;
             details.Enabled = idle && group != null;
             clean.Enabled = idle && chosen.Length > 0;
+            bool showingDuplicates = spaceTabs.SelectedTab == duplicatePage;
+            bool showingFolders = spaceTabs.SelectedTab == folderPage;
+            findLarge.Visible = saveLarge.Visible = !showingDuplicates;
+            openFolder.Visible = spaceTabs.SelectedTab == filePage;
+            drillDown.Visible = showingFolders;
+            parentFolder.Visible = !showingDuplicates;
+            duplicateToolbar.Visible = duplicateSummary.Visible = showingDuplicates;
+            largeSummary.Visible = !showingDuplicates;
+            drillDown.Enabled = idle && showingFolders && folders.SelectedItems.Count == 1
+                && largeResult != null && ((LargeFile)folders.SelectedItems[0].Tag).Path != largeResult.Root;
+            parentFolder.Enabled = idle && largeResult != null && largeResult.Root.Length > Native.Drive.Length;
             openFolder.Enabled = idle && large.SelectedItems.Count == 1;
             saveLarge.Enabled = idle && largeResult != null;
-            groups.Enabled = large.Enabled = idle;
+            findDuplicates.Enabled = idle;
+            duplicateDetails.Enabled = idle && duplicates.SelectedItems.Count == 1;
+            saveDuplicates.Enabled = idle && duplicateResult != null;
+            groups.Enabled = large.Enabled = folders.Enabled = duplicates.Enabled = idle;
             cancel.Visible = work.Visible = !idle;
             cancel.Enabled = !idle && canCancel && !active.IsCancellationRequested;
             ruleDetails.Text = group == null
@@ -437,17 +606,21 @@ namespace ClearC
             UpdateButtons();
         }
 
-        private async Task Scan()
+        private IProgress<Rule> ScanProgress()
         {
-            snapshot = null;
-            RenderGroups();
             SetStatus(() => T("正在查找清理目录…", "Locating cleanup folders…"));
-            var progress = new Progress<Rule>(rule =>
+            return new Progress<Rule>(rule =>
             {
                 if (active != null && !active.IsCancellationRequested)
                     SetStatus(() => string.Format(T("正在扫描：{0}", "Scanning: {0}"), NameOf(rule)));
             });
-            await Run(token => ScanEngine.Scan(Rules.Load(), token, ((IProgress<Rule>)progress).Report), result =>
+        }
+
+        private async Task Scan()
+        {
+            InvalidateScan();
+            var progress = ScanProgress();
+            await Run(token => ScanEngine.Scan(Rules.Load(), token, progress.Report), result =>
             {
                 snapshot = result;
                 RenderGroups();
@@ -456,19 +629,53 @@ namespace ClearC
             });
         }
 
+        private async Task AutoClean(CleanupLevel level)
+        {
+            InvalidateScan();
+            var progress = ScanProgress();
+            ScanGroup[] chosen = null;
+            await Run(token => ScanEngine.Scan(Rules.ForLevel(Rules.Load(), level), token, progress.Report),
+                result => chosen = result);
+            if (chosen == null) return;
+
+            if (!chosen.Any(group => group.Files.Count > 0))
+            {
+                int skips = chosen.Sum(group => group.Skipped);
+                SetStatus(() => string.Format(T("没有可清理的文件。扫描跳过 {0:N0} 项。", "No eligible files found. Scan skips: {0:N0}."), skips));
+                homeResult.Text = status.Text;
+                return;
+            }
+            if (level == CleanupLevel.Deep && !ConfirmCleanup(chosen))
+            {
+                SetStatus(() => T("已取消深度清理。", "Deep cleanup cancelled."));
+                return;
+            }
+            await ExecuteCleanup(chosen, false);
+        }
+
+        private bool ConfirmCleanup(ScanGroup[] chosen)
+        {
+            var scheduled = chosen.Where(group => group.Files.Count > 0).ToArray();
+            int count = scheduled.Sum(group => group.Files.Count);
+            long bytes = scheduled.Sum(group => group.Bytes);
+            string list = string.Join(Environment.NewLine, scheduled.Select(group =>
+                "• " + NameOf(group.Rule) + " · " + Bytes(group.Bytes)));
+            return Confirm(string.Format(T("永久清理 {0:N0} 个已扫描文件（预计 {1}）？\n\n{2}",
+                "Permanently clean {0:N0} scanned files (estimated {1})?\n\n{2}"), count, Bytes(bytes), list));
+        }
+
         private async Task Clean()
         {
             ScanGroup[] chosen = CheckedGroups();
-            if (chosen.Length == 0) return;
-            int count = chosen.Sum(group => group.Files.Count);
-            long bytes = chosen.Sum(group => group.Bytes);
-            string list = string.Join(Environment.NewLine, chosen.Select(group => "• " + NameOf(group.Rule)));
-            if (!Confirm(string.Format(T("永久删除所选分类中已扫描的 {0:N0} 个文件（预计 {1}）？\n\n{2}",
-                "Permanently delete {0:N0} scanned files in the selected categories (estimated {1})?\n\n{2}"), count, Bytes(bytes), list))) return;
+            if (chosen.Length > 0 && ConfirmCleanup(chosen)) await ExecuteCleanup(chosen, true);
+        }
 
+        private async Task ExecuteCleanup(ScanGroup[] chosen, bool openReport)
+        {
+            int count = chosen.Sum(group => group.Files.Count);
             ulong total, before;
             bool haveSpace = Native.Space(out total, out before);
-            SetStatus(() => T("正在核对并清理所选文件…", "Verifying and cleaning selected files…"));
+            SetStatus(() => T("正在核对并清理文件…", "Verifying and cleaning files…"));
             var progress = new Progress<int>(done =>
             {
                 if (active != null && !active.IsCancellationRequested)
@@ -476,22 +683,34 @@ namespace ClearC
             });
             await Run(token => ScanEngine.Clean(chosen, token, ((IProgress<int>)progress).Report), result =>
             {
-                snapshot = null;
-                RenderGroups();
-                string summary = string.Format(T("已删除 {0:N0} 项（文件大小 {1}）。跳过或失败 {2:N0} 项。",
-                    "Deleted {0:N0} items ({1} of file data). Skipped or failed: {2:N0}."),
-                    result.Deleted, Bytes(result.Bytes), result.Blocked + result.Changed);
-                if (result.Cancelled) summary = T("清理已停止。", "Cleanup stopped. ") + summary;
+                InvalidateScan();
+                lastCleanup = result;
                 ulong currentTotal, after;
-                if (haveSpace && Native.Space(out currentTotal, out after))
-                {
-                    long delta = (long)after - (long)before;
-                    summary += Environment.NewLine + string.Format(T("清理期间 C 盘可用空间变化 {0}。",
-                        "C: free-space change during cleanup: {0}."), (delta >= 0 ? "+" : "") + Bytes(delta));
-                }
-                SetStatus(() => summary.Replace(Environment.NewLine, " "));
-                ShowText(T("清理结果", "Cleanup results"), CleanupLines(summary, result), "ClearC-cleanup.txt");
+                lastSpaceChange = haveSpace && Native.Space(out currentTotal, out after)
+                    ? (long?)((long)after - (long)before) : null;
+                homeResult.Text = CleanupSummary(result, lastSpaceChange);
+                SetStatus(() => CleanupSummary(result, lastSpaceChange).Replace(Environment.NewLine, " "));
+                if (openReport) ShowCleanupReport();
             });
+        }
+
+        private string CleanupSummary(CleanupResult result, long? delta)
+        {
+            string summary = string.Format(T("已删除 {0:N0} 项（文件大小 {1}）。跳过或失败 {2:N0} 项。",
+                "Deleted {0:N0} items ({1} of file data). Skipped or failed: {2:N0}."),
+                result.Deleted, Bytes(result.Bytes), result.Blocked + result.Changed);
+            if (result.Cancelled) summary = T("清理已停止。", "Cleanup stopped. ") + summary;
+            if (delta.HasValue)
+                summary += Environment.NewLine + string.Format(T("清理期间 C 盘可用空间变化 {0}。",
+                    "C: free-space change during cleanup: {0}."), (delta.Value >= 0 ? "+" : "") + Bytes(delta.Value));
+            return summary;
+        }
+
+        private void ShowCleanupReport()
+        {
+            if (lastCleanup == null) return;
+            ShowText(T("清理结果", "Cleanup results"),
+                CleanupLines(CleanupSummary(lastCleanup, lastSpaceChange), lastCleanup), "ClearC-cleanup.txt");
         }
 
         private System.Collections.Generic.IEnumerable<string> CleanupLines(string summary, CleanupResult result)
@@ -499,7 +718,14 @@ namespace ClearC
             yield return summary;
             yield return string.Format(T("文件已变化 {0:N0} 项 · 占用、权限或其它失败 {1:N0} 项。",
                 "Changed: {0:N0} · In use, permissions or other failures: {1:N0}."), result.Changed, result.Blocked);
-            yield return T("再次清理前，请重新扫描。", "Scan again before another cleanup.");
+            yield return "";
+            foreach (CleanupCategoryResult category in result.Categories)
+            {
+                yield return string.Format(T("{0} · 删除 {1:N0} 项（{2}）· 删除时跳过 {3:N0} 项 · 扫描跳过 {4:N0} 项",
+                    "{0} · Deleted {1:N0} ({2}) · Cleanup skips {3:N0} · Scan skips {4:N0}"),
+                    NameOf(category.Rule), category.Deleted, Bytes(category.Bytes), category.Skipped, category.ScanSkips)
+                    + (category.Limited ? T(" · 达到扫描上限", " · Scan limit reached") : "");
+            }
             if (result.Issues.Count < result.Blocked + result.Changed)
                 yield return T("以下显示前 1,000 条跳过记录。", "Showing the first 1,000 skips.");
             yield return "";
@@ -528,38 +754,69 @@ namespace ClearC
                 yield return Bytes(file.Stamp.Size) + "\t" + file.Path;
         }
 
-        private async Task FindLarge()
+        private async Task DrillDown()
         {
-            largeResult = null;
-            large.Items.Clear();
-            RenderLargeSummary();
-            SetStatus(() => T("正在遍历 C 盘，可随时停止…", "Walking C: drive. You can stop at any time…"));
-            await Run(ScanEngine.FindLarge, result =>
+            if (active != null || folders.SelectedItems.Count != 1 || largeResult == null) return;
+            var folder = (LargeFile)folders.SelectedItems[0].Tag;
+            if (folder.Path != largeResult.Root) await FindLarge(folder.Path);
+        }
+
+        private async Task FindLarge(string directory)
+        {
+            SetStatus(() => string.Format(T("正在统计 {0}，可随时停止…", "Analyzing {0}. You can stop at any time…"), directory));
+            await Run(token => ScanEngine.FindLarge(directory, token), result =>
             {
                 largeResult = result;
+                folders.BeginUpdate();
                 large.BeginUpdate();
                 try
                 {
+                    large.Items.Clear();
+                    folders.Items.Clear();
                     foreach (LargeFile file in result.Files)
                         large.Items.Add(new ListViewItem(new[] { Bytes(file.Size), file.Path }) { Tag = file.Path });
+                    foreach (LargeFile folder in result.Folders)
+                        AddFolderRow(folder, folder.Path);
+                    if (result.RootBytes > 0)
+                        AddFolderRow(new LargeFile(result.Root, result.RootBytes), DisplayRootFiles());
                 }
-                finally { large.EndUpdate(); }
+                finally { folders.EndUpdate(); large.EndUpdate(); }
                 RenderLargeSummary();
-                SetStatus(() => T("大文件扫描完成。", "Large-file scan complete."));
+                SetStatus(() => T("空间分析完成。", "Space analysis complete."));
             });
+        }
+
+        private string DisplayRootFiles()
+        {
+            return largeResult.Root + T("（当前目录内的文件）", " (files in this folder)");
+        }
+
+        private void AddFolderRow(LargeFile folder, string displayName)
+        {
+            string share = largeResult.TotalBytes > 0
+                ? ((double)folder.Size / largeResult.TotalBytes).ToString("P1", CultureInfo.CurrentCulture) : "0%";
+            folders.Items.Add(new ListViewItem(new[] { displayName, Bytes(folder.Size), share }) { Tag = folder });
         }
 
         private void RenderLargeSummary()
         {
             largeSummary.Text = largeResult == null
-                ? T("列出 100 MiB 及以上的文件，最多显示 100 项。", "Lists up to 100 files of 100 MiB or more.")
-                : string.Format(T("显示 {0:N0} 项。跳过 {1:N0} 个文件或目录。可打开文件夹查看。",
-                    "Showing {0:N0} items. Skipped {1:N0} files or folders. Open folders to review."), largeResult.Files.Count, largeResult.Skipped);
+                ? T("按目录统计 C 盘占用并列出前 100 个至少 100 MiB 的文件。", "Analyze C: by folder and list the 100 largest files of at least 100 MiB.")
+                : string.Format(T("{0} · 逻辑大小 {1} · 跳过 {2:N0} 项 · 双击目录可深入查看",
+                    "{0} · {1} logical size · {2:N0} skips · Double-click a folder to drill down"),
+                    largeResult.Root, Bytes(largeResult.TotalBytes), largeResult.Skipped);
+            if (largeResult != null && folders.Items.Count > largeResult.Folders.Count)
+                folders.Items[folders.Items.Count - 1].Text = DisplayRootFiles();
         }
 
         private System.Collections.Generic.IEnumerable<string> LargeLines()
         {
             yield return largeSummary.Text;
+            yield return T("目录大小（最多 100 项）", "Folder sizes (up to 100 entries)");
+            foreach (LargeFile folder in largeResult.Folders) yield return Bytes(folder.Size) + "\t" + folder.Path;
+            yield return Bytes(largeResult.RootBytes) + "\t" + DisplayRootFiles();
+            yield return "";
+            yield return T("大文件", "Large files");
             foreach (LargeFile file in largeResult.Files) yield return Bytes(file.Size) + "\t" + file.Path;
         }
 
@@ -568,6 +825,81 @@ namespace ClearC
             if (active != null || large.SelectedItems.Count != 1) return;
             var path = (string)large.SelectedItems[0].Tag;
             Launch(() => { using (Program.StartWindows("explorer.exe", "/select,\"" + path + "\"")) { } });
+        }
+
+        private async Task FindDuplicates()
+        {
+            string directory;
+            using (var picker = new FolderBrowserDialog
+            {
+                Description = T("选择 C 盘上的查重目录", "Choose a folder on C: to check"),
+                ShowNewFolderButton = false,
+                SelectedPath = largeResult == null ? Native.Drive : largeResult.Root
+            })
+            {
+                if (picker.ShowDialog(this) != DialogResult.OK) return;
+                directory = picker.SelectedPath;
+            }
+            if (!Native.OnDrive(directory))
+            {
+                SetStatus(() => T("请选择 C 盘上的目录。", "Select a folder on C:."));
+                return;
+            }
+            SetStatus(() => T("正在按大小筛选候选文件…", "Finding files with matching sizes…"));
+            var progress = new Progress<Tuple<int, int>>(step =>
+            {
+                if (active != null && !active.IsCancellationRequested)
+                    SetStatus(() => string.Format(T("正在校验内容：{0:N0} / {1:N0}", "Hashing file contents: {0:N0} / {1:N0}"), step.Item1, step.Item2));
+            });
+            await Run(token => ScanEngine.FindDuplicates(directory, token, (done, total) =>
+                ((IProgress<Tuple<int, int>>)progress).Report(Tuple.Create(done, total))), result =>
+            {
+                duplicateResult = result;
+                duplicates.BeginUpdate();
+                try
+                {
+                    duplicates.Items.Clear();
+                    foreach (DuplicateGroup group in result.Groups.Take(1000))
+                        duplicates.Items.Add(new ListViewItem(new[] { group.Paths.Count.ToString("N0"),
+                            Bytes(group.Size), Bytes(group.ExtraBytes), group.Paths[0] }) { Tag = group });
+                }
+                finally { duplicates.EndUpdate(); }
+                RenderDuplicateSummary();
+                SetStatus(() => T("重复文件扫描完成。", "Duplicate scan complete."));
+            });
+        }
+
+        private void RenderDuplicateSummary()
+        {
+            duplicateSummary.Text = duplicateResult == null
+                ? T("比较至少 1 MiB 的文件内容，只查看或导出结果。", "Compare the contents of files of at least 1 MiB. Review or export the results.")
+                : string.Format(T("{0} · {1:N0} 组 · 重复体积 {2} · 跳过 {3:N0} 项", "{0} · {1:N0} groups · {2} extra bytes · {3:N0} skips"),
+                    duplicateResult.Root, duplicateResult.Groups.Count,
+                    Bytes(duplicateResult.Groups.Sum(group => group.ExtraBytes)), duplicateResult.Skipped)
+                    + (duplicateResult.Limited ? T(" · 达到 100,000 文件上限", " · 100,000-file limit reached") : "")
+                    + (duplicateResult.Groups.Count > 1000 ? T(" · 列表显示前 1,000 组", " · List shows the first 1,000 groups") : "");
+        }
+
+        private System.Collections.Generic.IEnumerable<string> GroupLines(DuplicateGroup group)
+        {
+            yield return string.Format(T("{0:N0} 份 · 单份 {1}", "{0:N0} copies · {1} each"), group.Paths.Count, Bytes(group.Size));
+            foreach (string path in group.Paths) yield return path;
+            yield return "";
+        }
+
+        private System.Collections.Generic.IEnumerable<string> DuplicateLines()
+        {
+            yield return duplicateSummary.Text;
+            foreach (DuplicateGroup group in duplicateResult.Groups)
+                foreach (string line in GroupLines(group))
+                    yield return line;
+        }
+
+        private void ShowDuplicates()
+        {
+            if (active != null || duplicates.SelectedItems.Count != 1) return;
+            ShowText(T("重复文件组", "Duplicate group"),
+                GroupLines((DuplicateGroup)duplicates.SelectedItems[0].Tag), "ClearC-duplicate-group.txt");
         }
 
         private async Task QueryRecycle()

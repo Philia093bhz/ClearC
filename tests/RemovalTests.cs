@@ -2,6 +2,7 @@ using ClearC;
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -58,7 +59,7 @@ internal static class RemovalTests
             try
             {
                 var spec = new RuleRoot(cache, true, "", ".tmp");
-                var rule = new Rule("test", "test", "", "", true, 2, new[] { spec, spec });
+                var rule = new Rule("test", "test", "", "", CleanupLevel.Quick, 2, new[] { spec, spec });
                 var groups = ScanEngine.Scan(new[] { rule, rule }, CancellationToken.None, _ => { });
                 Check(groups[0].Files.Count == 3 && groups[1].Files.Count == 0,
                     "scan excludes recent files, hard links, junctions and read-only files, and deduplicates overlapping rules");
@@ -89,6 +90,39 @@ internal static class RemovalTests
         finally { Directory.Delete(junction); }
     }
 
+    private static void RunAnalysis(string root)
+    {
+        var installedRules = Rules.Load();
+        var quick = Rules.ForLevel(installedRules, CleanupLevel.Quick);
+        var deep = Rules.ForLevel(installedRules, CleanupLevel.Deep);
+        Check(quick.Length > 0 && quick.All(rule => rule.Level == CleanupLevel.Quick)
+            && deep.Length > quick.Length && deep.All(rule => rule.Level != CleanupLevel.Review)
+            && installedRules.Any(rule => rule.Level == CleanupLevel.Review),
+            "automatic presets exclude manual-review categories");
+
+        string analysis = Directory.CreateDirectory(Path.Combine(root, "Analysis")).FullName;
+        string a = Directory.CreateDirectory(Path.Combine(analysis, "A")).FullName;
+        string b = Directory.CreateDirectory(Path.Combine(analysis, "B")).FullName;
+        var contents = new byte[1024 * 1024];
+        File.WriteAllBytes(Path.Combine(a, "first.bin"), contents);
+        File.WriteAllBytes(Path.Combine(b, "copy.bin"), contents);
+        contents[contents.Length - 1] = 1;
+        File.WriteAllBytes(Path.Combine(analysis, "different.bin"), contents);
+        File.WriteAllText(Path.Combine(a, "tiny.txt"), "tiny");
+
+        var space = ScanEngine.FindLarge(analysis, CancellationToken.None);
+        Check(space.TotalBytes == contents.Length * 3L + 4 && space.RootBytes == contents.Length
+            && space.Folders.Count == 2 && space.Folders[0].Path == a && space.Files.Count == 0,
+            "space analysis accounts for nested and direct files");
+        var duplicates = ScanEngine.FindDuplicates(analysis, CancellationToken.None, (_, __) => { });
+        Check(duplicates.Groups.Count == 1 && duplicates.Groups[0].Paths.Count == 2
+            && duplicates.Groups[0].ExtraBytes == contents.Length
+            && !duplicates.Groups[0].Paths.Any(file => file.EndsWith("different.bin", StringComparison.Ordinal)),
+            "duplicate scan compares contents and excludes same-size files with different bytes");
+        Check(File.Exists(Path.Combine(a, "first.bin")) && File.Exists(Path.Combine(b, "copy.bin")),
+            "duplicate scan preserves both copies");
+    }
+
     private static int Main()
     {
         string local = Native.KnownFolder(Native.LocalAppData);
@@ -105,7 +139,10 @@ internal static class RemovalTests
             Check(Marshal.SizeOf(typeof(Native.FileStamp)) == 52, "file identity ABI layout");
             string canonical = Native.CanonicalDirectory(root, new StringBuilder(32768));
             Check(canonical != null, "fixture resolves to a real directory on C:");
+            Check(Native.CanonicalDirectory(Native.Drive, new StringBuilder(32768)) == Native.Drive,
+                "C: root resolves for full-drive analysis");
             Run(canonical);
+            RunAnalysis(canonical);
             return 0;
         }
         finally { Directory.Delete(root, true); }

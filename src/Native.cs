@@ -14,8 +14,10 @@ namespace ClearC
         private const uint ShareRead = 1, ShareAll = 7, OpenExisting = 3;
         private const uint OpenReparse = 0x00200000, BackupSemantics = 0x02000000;
         private const uint FileDispositionInfo = 4;
-        private const FileAttributes Excluded = FileAttributes.ReparsePoint | FileAttributes.Offline;
-        private const FileAttributes Protected = Excluded | FileAttributes.Directory | FileAttributes.ReadOnly
+        // Avoid hydrating placeholders during disk analysis or hashing.
+        internal const FileAttributes Unavailable = FileAttributes.ReparsePoint | FileAttributes.Offline
+            | (FileAttributes)0x00040000 | (FileAttributes)0x00400000;
+        private const FileAttributes Protected = Unavailable | FileAttributes.Directory | FileAttributes.ReadOnly
             | FileAttributes.System | FileAttributes.Device;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -125,7 +127,7 @@ namespace ClearC
         internal static bool IsRealDirectory(string path)
         {
             var attributes = File.GetAttributes(path);
-            return (attributes & (FileAttributes.Directory | Excluded)) == FileAttributes.Directory;
+            return (attributes & (FileAttributes.Directory | Unavailable)) == FileAttributes.Directory;
         }
 
         private static bool ExactPath(SafeFileHandle handle, string path, StringBuilder buffer)
@@ -149,7 +151,7 @@ namespace ClearC
             {
                 FileStamp info;
                 if (handle.IsInvalid || !GetFileInformationByHandle(handle, out info)
-                    || ((FileAttributes)info.Attributes & (FileAttributes.Directory | Excluded)) != FileAttributes.Directory)
+                    || ((FileAttributes)info.Attributes & (FileAttributes.Directory | Unavailable)) != FileAttributes.Directory)
                     return null;
                 buffer.Length = 0;
                 uint length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
@@ -173,6 +175,27 @@ namespace ClearC
             }
         }
 
+        internal static FileStream OpenForComparison(string path, long expectedSize, StringBuilder buffer)
+        {
+            if (!OnDrive(path)) return null;
+            // Metadata preflight avoids opening online-only file content on normal paths.
+            if ((File.GetAttributes(path) & Unavailable) != 0) return null;
+            const uint GenericRead = 0x80000000;
+            var handle = CreateFileW(@"\\?\" + path, GenericRead, ShareRead, IntPtr.Zero, OpenExisting, OpenReparse, IntPtr.Zero);
+            try
+            {
+                FileStamp stamp;
+                if (handle.IsInvalid || !GetFileInformationByHandle(handle, out stamp)
+                    || stamp.Size != expectedSize || stamp.Links != 1
+                    || ((FileAttributes)stamp.Attributes & (Unavailable | FileAttributes.Directory | FileAttributes.Device)) != 0
+                    || !ExactPath(handle, path, buffer)) return null;
+                var stream = new FileStream(handle, FileAccess.Read, 128 * 1024);
+                handle = null; // The stream now owns the handle.
+                return stream;
+            }
+            finally { if (handle != null) handle.Dispose(); }
+        }
+
         internal enum Removal { Deleted, Blocked, Changed }
 
         internal static Removal Remove(FileCandidate candidate, StringBuilder buffer)
@@ -193,7 +216,7 @@ namespace ClearC
                     pins.Add(pin);
                     FileStamp info;
                     if (pin.IsInvalid || !GetFileInformationByHandle(pin, out info)) return Removal.Blocked;
-                    if (((FileAttributes)info.Attributes & (FileAttributes.Directory | Excluded)) != FileAttributes.Directory
+                    if (((FileAttributes)info.Attributes & (FileAttributes.Directory | Unavailable)) != FileAttributes.Directory
                         || !ExactPath(pin, dir, buffer)) return Removal.Changed;
                 }
 
