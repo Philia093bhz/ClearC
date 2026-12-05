@@ -24,7 +24,12 @@ namespace ClearC
             selection = new Label(), ruleDetails = new Label(), homeSummary = new Label(), homeResult = new Label();
         private readonly ProgressBar meter = new ProgressBar(), work = new ProgressBar();
         private readonly TabControl tabs = new TabControl();
-        private readonly TabPage homeTab = new TabPage();
+        private readonly TabPage homeTab = new TabPage(), rescueTab = new TabPage();
+        private readonly Button homeRescue = MakeButton(), rescueScan = MakeButton(true), rescueSystem = MakeButton(),
+            rescueStorage = MakeButton(), rescueFolders = MakeButton(), rescueAction = MakeButton();
+        private readonly Label rescueHeading = new Label(), rescueInfo = new Label(), rescueDetail = new Label();
+        private readonly ListView rescueList = new ListView();
+        private RescueItem[] rescueItems;
         private readonly TabPage cleanupTab = new TabPage(), largeTab = new TabPage(), systemTab = new TabPage();
         private readonly ListView groups = new ListView(), large = new ListView(),
             folders = new ListView(), duplicates = new ListView();
@@ -69,15 +74,16 @@ namespace ClearC
             ClientSize = new Size(880, 650);
 
             var shell = Grid(1, 3);
-            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 114));
+            shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 132));
             shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
             shell.Controls.Add(BuildHeader(), 0, 0);
 
             tabs.Dock = DockStyle.Fill;
             tabs.Margin = new Padding(16, 12, 16, 0);
-            tabs.TabPages.AddRange(new[] { homeTab, cleanupTab, largeTab, systemTab });
+            tabs.TabPages.AddRange(new[] { homeTab, rescueTab, cleanupTab, largeTab, systemTab });
             BuildHome();
+            BuildRescue();
             BuildCleanup();
             BuildLarge();
             BuildSystem();
@@ -99,6 +105,18 @@ namespace ClearC
             Controls.Add(shell);
 
             language.Click += (_, e) => { zh = !zh; Translate(); };
+            homeRescue.Click += (_, e) => tabs.SelectedTab = rescueTab;
+            rescueScan.Click += async (_, e) => await ScanRescue();
+            rescueStorage.Click += (_, e) => Launch(() => Program.OpenSettings("ms-settings:storagesense"));
+            rescueSystem.Click += async (_, e) => await DiskCleanup(true);
+            rescueFolders.Click += async (_, e) =>
+            {
+                tabs.SelectedTab = largeTab;
+                spaceTabs.SelectedTab = folderPage;
+                await FindLarge(Native.Drive);
+            };
+            rescueAction.Click += async (_, e) => await RunRescueAction();
+            rescueList.SelectedIndexChanged += (_, e) => RefreshRescueSelection();
             quick.Click += async (_, e) => await AutoClean(CleanupLevel.Quick);
             deep.Click += async (_, e) => await AutoClean(CleanupLevel.Deep);
             advanced.Click += (_, e) => tabs.SelectedTab = cleanupTab;
@@ -134,14 +152,21 @@ namespace ClearC
             recycleEmpty.Click += (_, e) => EmptyRecycle();
             storage.Click += (_, e) => Launch(() => Program.OpenSettings("ms-settings:storagesense"));
             apps.Click += (_, e) => Launch(() => Program.OpenSettings("ms-settings:appsfeatures"));
-            diskCleanup.Click += async (_, e) => await DiskCleanup();
+            diskCleanup.Click += async (_, e) => await DiskCleanup(false);
             dismAnalyze.Click += (_, e) => AnalyzeComponents();
             dismClean.Click += async (_, e) => await CleanComponents();
 
             systemOnC = Native.OnDrive(Native.WindowsDirectory());
             statusText = () => T("就绪", "Ready");
             Translate();
-            Shown += (_, e) => RefreshSpace();
+            Shown += (_, e) =>
+            {
+                ulong total, free;
+                if (Native.Space(out total, out free) && total > 0 && SpaceRescue.IsLow(free))
+                    tabs.SelectedTab = rescueTab;
+                RefreshSpace();
+            };
+            Activated += (_, e) => RefreshSpace();
             FormClosing += (_, e) =>
             {
                 if (active == null) return;
@@ -193,10 +218,10 @@ namespace ClearC
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 57));
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 43));
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 62));
             panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 27));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            var brand = new Label { Text = "ClearC", Font = new Font("Segoe UI", 25, FontStyle.Bold) };
+            var brand = new Label { Text = "ClearC", Font = new Font("Segoe UI", 22, FontStyle.Bold) };
             var path = new Label { Text = @"C:\" };
             FormatLabel(brand, Color.White);
             FormatLabel(path, Color.FromArgb(200, 222, 239));
@@ -210,6 +235,9 @@ namespace ClearC
             panel.Controls.Add(freeSpace, 1, 0);
             panel.Controls.Add(capacity, 1, 1);
             panel.Controls.Add(meter, 1, 2);
+            language.BackColor = SystemColors.Control;
+            language.ForeColor = SystemColors.ControlText;
+            language.UseVisualStyleBackColor = false;
             panel.Controls.Add(language, 2, 0);
             return panel;
         }
@@ -249,13 +277,144 @@ namespace ClearC
             body.SetColumnSpan(homeSummary, 2);
             body.Controls.Add(HomeCard(quickTitle, quickInfo, quick), 0, 1);
             body.Controls.Add(HomeCard(deepTitle, deepInfo, deep), 1, 1);
-            var tools = Bar(advanced, cleanupReport);
+            var tools = Bar(homeRescue, advanced, cleanupReport);
             body.Controls.Add(tools, 0, 2);
             body.SetColumnSpan(tools, 2);
             FormatLabel(homeResult, Muted);
             body.Controls.Add(homeResult, 0, 3);
             body.SetColumnSpan(homeResult, 2);
             homeTab.Controls.Add(body);
+        }
+
+        private void BuildRescue()
+        {
+            var body = Grid(1, 6);
+            body.Padding = new Padding(13);
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 41));
+            body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+            body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            body.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
+            body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            FormatLabel(rescueHeading, Ink);
+            rescueHeading.Font = new Font("Segoe UI", 15, FontStyle.Bold);
+            FormatLabel(rescueInfo, Muted);
+            FormatLabel(rescueDetail, Muted);
+            FormatList(rescueList, 245, 130, 210);
+            body.Controls.Add(rescueHeading, 0, 0);
+            body.Controls.Add(Bar(rescueSystem, rescueStorage, rescueFolders, rescueScan), 0, 1);
+            body.Controls.Add(rescueInfo, 0, 2);
+            body.Controls.Add(rescueList, 0, 3);
+            body.Controls.Add(rescueDetail, 0, 4);
+            body.Controls.Add(Bar(rescueAction), 0, 5);
+            rescueTab.Controls.Add(body);
+        }
+
+        private string RescueName(RescueTarget target)
+        {
+            switch (target)
+            {
+                case RescueTarget.RecycleBin: return T("C 盘回收站", "C: Recycle Bin");
+                case RescueTarget.PreviousWindows: return T("旧版 Windows 安装", "Previous Windows installation");
+                case RescueTarget.UpdateDownloads: return T("Windows 更新下载", "Windows Update downloads");
+                case RescueTarget.ErrorReports: return T("Windows 错误报告", "Windows Error Reporting");
+                case RescueTarget.Installer: return T("Windows Installer 缓存", "Windows Installer cache");
+                case RescueTarget.Hibernation: return T("休眠文件", "Hibernation file");
+                case RescueTarget.Paging: return T("分页文件", "Page file");
+                default: return T("交换文件", "Swap file");
+            }
+        }
+
+        private string RescueGuidance(RescueTarget target)
+        {
+            switch (target)
+            {
+                case RescueTarget.RecycleBin:
+                    return T("由 Windows 显示清空确认。请先核对回收站里还需要的文件。", "Windows confirms before emptying the bin. Review what you still need first.");
+                case RescueTarget.PreviousWindows:
+                    return T("由 Windows 清理旧安装。删除后将失去返回上一个 Windows 版本的选项。", "Use Windows to remove the old installation. This removes the option to go back to the previous Windows version.");
+                case RescueTarget.UpdateDownloads:
+                    return T("目录体积只用于诊断。可回收的更新、组件和传递优化项以 Windows 清理界面为准。", "The directory size is diagnostic. Windows cleanup determines which updates, components and delivery files can be removed.");
+                case RescueTarget.ErrorReports:
+                    return T("使用 Windows 清理可处理系统识别出的错误报告。需要排查蓝屏或崩溃时可保留。", "Windows cleanup can remove eligible error reports. Keep them when diagnosing crashes.");
+                case RescueTarget.Installer:
+                    return T("安装程序会用这个缓存修复、更新和卸载应用，应由 Windows 和应用安装程序维护。", "Installers use this cache to repair, update and uninstall apps. Leave it under Windows and installer management.");
+                case RescueTarget.Hibernation:
+                    return T("由 Windows 管理。改变休眠配置会影响休眠和快速启动。", "Managed by Windows. Changing the hibernation configuration affects hibernation and Fast Startup.");
+                default:
+                    return T("由 Windows 管理，供虚拟内存和系统功能使用。", "Managed by Windows for virtual memory and system functions.");
+            }
+        }
+
+        private void RenderRescue()
+        {
+            var previous = rescueList.SelectedItems.Count == 1 ? (RescueItem)rescueList.SelectedItems[0].Tag : null;
+            rescueList.BeginUpdate();
+            try
+            {
+                rescueList.Items.Clear();
+                if (rescueItems == null) return;
+                foreach (RescueItem item in rescueItems)
+                {
+                    string size = item.State == RescueState.Measured || item.State == RescueState.Partial ? Bytes(item.Bytes) : "—";
+                    string state;
+                    switch (item.State)
+                    {
+                        case RescueState.Measured: state = T("已读取", "Measured"); break;
+                        case RescueState.Partial: state = string.Format(T("部分可读，跳过 {0:N0} 项", "Partial, {0:N0} skipped"), item.Skips); break;
+                        case RescueState.Missing: state = T("未发现", "Not found"); break;
+                        default: state = T("无法读取或验证", "Unavailable"); break;
+                    }
+                    var row = new ListViewItem(new[] { RescueName(item.Target), size, state }) { Tag = item };
+                    rescueList.Items.Add(row);
+                    if (previous != null && previous.Target == item.Target) row.Selected = true;
+                }
+            }
+            finally { rescueList.EndUpdate(); RefreshRescueSelection(); }
+        }
+
+        private RescueItem SelectedRescue()
+        {
+            return rescueList.SelectedItems.Count == 1 ? (RescueItem)rescueList.SelectedItems[0].Tag : null;
+        }
+
+        private void RefreshRescueSelection()
+        {
+            RescueItem item = SelectedRescue();
+            bool recycle = item != null && item.Target == RescueTarget.RecycleBin;
+            bool windows = item != null && (item.Target == RescueTarget.PreviousWindows
+                || item.Target == RescueTarget.UpdateDownloads || item.Target == RescueTarget.ErrorReports);
+            rescueAction.Enabled = active == null && (windows || recycle && (item.State != RescueState.Measured || item.Bytes > 0));
+            rescueAction.Text = recycle ? T("清空 C 盘回收站", "Empty C: Recycle Bin")
+                : T("打开所选项的清理入口", "Open cleanup for selected item");
+            rescueDetail.Text = item == null
+                ? T("系统清理选项及可回收空间由 Windows 计算。目录体积可能包含系统需要的文件。", "Windows determines eligible system cleanup. Directory sizes include files the system may still need.")
+                : RescueGuidance(item.Target);
+            hints.SetToolTip(rescueDetail, item == null ? rescueDetail.Text : item.Path + Environment.NewLine + rescueDetail.Text);
+        }
+
+        private async Task RunRescueAction()
+        {
+            RescueItem item = SelectedRescue();
+            if (item == null || !rescueAction.Enabled) return;
+            if (item.Target == RescueTarget.RecycleBin) EmptyRecycle();
+            else await DiskCleanup(true);
+        }
+
+        private async Task ScanRescue()
+        {
+            SetStatus(() => T("正在读取主要的系统占用…", "Inspecting major Windows storage locations…"));
+            IProgress<RescueTarget> progress = new Progress<RescueTarget>(target =>
+            {
+                if (active != null && !active.IsCancellationRequested)
+                    SetStatus(() => string.Format(T("正在统计：{0}", "Inspecting: {0}"), RescueName(target)));
+            });
+            await Run(token => SpaceRescue.Inspect(token, progress.Report), result =>
+            {
+                rescueItems = result;
+                RenderRescue();
+                SetStatus(() => T("系统占用统计完成。", "Windows storage inspection complete."));
+            });
         }
 
         private static Control HomeCard(Label title, Label description, Button action)
@@ -389,6 +548,17 @@ namespace ClearC
             Text = T("ClearC · C 盘清理", "ClearC · C: drive cleanup");
             language.Text = T("English", "简体中文");
             homeTab.Text = T("首页", "Home");
+            rescueTab.Text = T("空间救急", "Space rescue");
+            homeRescue.Text = T("空间救急", "Space rescue");
+            rescueSystem.Text = T("清理系统文件", "Clean system files");
+            rescueStorage.Text = T("Windows 存储设置", "Windows Storage");
+            rescueFolders.Text = T("查找最大目录", "Find largest folders");
+            rescueScan.Text = T("检查系统占用", "Inspect system storage");
+            rescueInfo.Text = T("先查 Windows 清理项目；若可回收空间不多，打开大目录视图定位占用。", "Check Windows cleanup first. Use the folder view to locate large storage consumers.");
+            rescueList.Columns[0].Text = T("项目", "Item");
+            rescueList.Columns[1].Text = T("已读取体积", "Measured size");
+            rescueList.Columns[2].Text = T("状态", "Status");
+            RenderRescue();
             cleanupTab.Text = T("高级清理", "Advanced cleanup");
             homeSummary.Text = T("清理 C 盘", "Clean your C: drive");
             quickTitle.Text = T("日常清理", "Routine cleanup");
@@ -471,9 +641,13 @@ namespace ClearC
                 freeSpace.Text = T("C 盘不可用", "C: unavailable");
                 capacity.Text = "";
                 meter.Value = 0;
+                rescueHeading.Text = T("C 盘当前不可用", "C: is unavailable");
                 return;
             }
             freeSpace.Text = string.Format(T("可用 {0}", "{0} free"), Bytes((long)free));
+            rescueHeading.Text = string.Format(SpaceRescue.IsLow(free)
+                ? T("C 盘空间不足 · 剩余 {0}", "Low disk space · {0} free")
+                : T("C 盘剩余 {0}", "C: has {0} free"), Bytes((long)free));
             capacity.Text = string.Format(T("总容量 {0}", "{0} total"), Bytes((long)total));
             meter.Value = (int)Math.Max(0, Math.Min(100, 100 - 100.0 * free / total));
             meter.AccessibleName = T("C 盘已用容量", "C: space used");
@@ -541,6 +715,8 @@ namespace ClearC
             var chosen = CheckedGroups();
             ScanGroup group = SelectedGroup();
             quick.Enabled = deep.Enabled = advanced.Enabled = idle;
+            homeRescue.Enabled = rescueSystem.Enabled = rescueScan.Enabled = rescueStorage.Enabled = rescueFolders.Enabled = rescueList.Enabled = idle;
+            RefreshRescueSelection();
             cleanupReport.Enabled = idle && lastCleanup != null;
             scan.Enabled = findLarge.Enabled = recycleQuery.Enabled = recycleEmpty.Enabled = storage.Enabled = apps.Enabled =
                 diskCleanup.Enabled = language.Enabled = idle;
@@ -746,12 +922,27 @@ namespace ClearC
             yield return Explain(group.Rule);
             yield return string.Format(T("共 {0:N0} 个文件 · {1} · 跳过 {2:N0} 项",
                 "{0:N0} files · {1} · {2:N0} skips"), group.Files.Count, Bytes(group.Bytes), group.Skipped);
+            if (group.Recent > 0)
+                yield return string.Format(T("仍在保留期：{0:N0} 项。", "Within the retention period: {0:N0}."), group.Recent);
+            foreach (var skip in group.Skips.OrderByDescending(entry => entry.Value))
+                yield return string.Format("{0} · {1:N0}", SkipLabel(skip.Key), skip.Value);
             if (group.Limited) yield return T("本次只保留前 25,000 个候选文件。", "Only the first 25,000 candidates were retained.");
             yield return "";
             foreach (RuleRoot root in group.Rule.Roots) yield return root.Path;
             yield return "";
             foreach (FileCandidate file in group.Files)
                 yield return Bytes(file.Stamp.Size) + "\t" + file.Path;
+        }
+
+        private string SkipLabel(ScanSkip reason)
+        {
+            switch (reason)
+            {
+                case ScanSkip.Access: return T("权限或文件占用", "Access or file in use");
+                case ScanSkip.Unavailable: return T("链接、离线或不可遍历目录", "Link, offline or directory skipped");
+                case ScanSkip.Protected: return T("受保护或多硬链接", "Protected or multiple hard links");
+                default: return T("无法验证路径或文件", "Unverified path or file");
+            }
         }
 
         private async Task DrillDown()
@@ -933,20 +1124,41 @@ namespace ClearC
                 SetStatus(() => string.Format(T("C 盘回收站现有 {0:N0} 项。", "C: Recycle Bin now contains {0:N0} items."), after.Count));
             else
                 SetStatus(() => string.Format(T("回收站操作返回 0x{0:X8}。", "Recycle Bin action returned 0x{0:X8}."), code));
+            if (rescueItems != null && Native.Recycle(out after))
+            {
+                rescueItems = rescueItems.Select(item => item.Target == RescueTarget.RecycleBin
+                    ? new RescueItem(RescueTarget.RecycleBin, null, RescueState.Measured, after.Bytes) : item).ToArray();
+                RenderRescue();
+            }
             RefreshSpace();
         }
 
-        private async Task DiskCleanup()
+        private async Task DiskCleanup(bool systemFiles)
         {
+            ulong total, before;
+            bool known = Native.Space(out total, out before);
             SetStatus(() => T("请在 Windows 磁盘清理窗口中选择项目。", "Choose items in the Windows Disk Cleanup window."));
             await Run(_ =>
             {
-                using (var process = Program.StartWindows("cleanmgr.exe", "/d C:"))
+                using (var process = Program.StartWindows("cleanmgr.exe", "/d C:", systemFiles))
                 {
                     if (process != null) process.WaitForExit();
                     return true;
                 }
-            }, _ => { InvalidateScan(); SetStatus(() => T("已刷新 C 盘容量。", "C: capacity refreshed.")); }, false);
+            }, _ =>
+            {
+                InvalidateScan();
+                rescueItems = null;
+                RenderRescue();
+                ulong currentTotal, after;
+                if (known && Native.Space(out currentTotal, out after))
+                {
+                    long delta = (long)after - (long)before;
+                    SetStatus(() => string.Format(T("磁盘清理期间可用空间变化 {0}。", "Free-space change during Disk Cleanup: {0}."),
+                        (delta >= 0 ? "+" : "") + Bytes(delta)));
+                }
+                else SetStatus(() => T("已刷新 C 盘容量。", "C: capacity refreshed."));
+            }, false);
         }
 
         private void AnalyzeComponents()

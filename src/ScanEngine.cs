@@ -21,8 +21,16 @@ namespace ClearC
         internal readonly Rule Rule;
         internal readonly List<FileCandidate> Files = new List<FileCandidate>();
         internal long Bytes;
-        internal int Skipped;
+        internal readonly Dictionary<ScanSkip, int> Skips = new Dictionary<ScanSkip, int>();
+        internal int Skipped { get { return Skips.Values.Sum(); } }
+        internal int Recent;
         internal bool Limited;
+        internal void Skip(ScanSkip reason)
+        {
+            int count;
+            Skips.TryGetValue(reason, out count);
+            Skips[reason] = count + 1;
+        }
         internal ScanGroup(Rule rule) { Rule = rule; }
     }
 
@@ -82,6 +90,8 @@ namespace ClearC
         internal bool Limited;
     }
 
+    internal enum ScanSkip { Access, Unavailable, Protected, Unverified }
+
     internal static class ScanEngine
     {
         internal const int FileLimit = 25000, LargeLimit = 100;
@@ -96,14 +106,14 @@ namespace ClearC
 
         // Enumeration failures apply to the current directory only. Continue with its siblings.
         private static bool Walk(string directory, bool recursive, int depth, Func<string, bool> visit,
-            Action skip, CancellationToken token)
+            Action<ScanSkip> skip, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             try
             {
                 if (depth > DepthLimit || !Native.IsRealDirectory(directory))
                 {
-                    skip();
+                    skip(ScanSkip.Unavailable);
                     return true;
                 }
 
@@ -112,11 +122,11 @@ namespace ClearC
                     token.ThrowIfCancellationRequested();
                     FileAttributes attributes;
                     try { attributes = File.GetAttributes(path); }
-                    catch (Exception error) when (IsFileError(error)) { skip(); continue; }
+                    catch (Exception error) when (IsFileError(error)) { skip(ScanError(error)); continue; }
 
                     if ((attributes & Native.Unavailable) != 0)
                     {
-                        skip();
+                        skip(ScanSkip.Unavailable);
                         continue;
                     }
                     if ((attributes & FileAttributes.Directory) == 0)
@@ -129,8 +139,14 @@ namespace ClearC
                     }
                 }
             }
-            catch (Exception error) when (IsFileError(error)) { skip(); }
+            catch (Exception error) when (IsFileError(error)) { skip(ScanError(error)); }
             return true;
+        }
+
+        private static ScanSkip ScanError(Exception error)
+        {
+            return error is UnauthorizedAccessException || error is SecurityException
+                ? ScanSkip.Access : ScanSkip.Unverified;
         }
 
         internal static ScanGroup[] Scan(Rule[] rules, CancellationToken token, Action<Rule> progress)
@@ -155,8 +171,8 @@ namespace ClearC
                     try { canonical = Native.CanonicalDirectory(root.Path, pathBuffer); }
                     catch (DirectoryNotFoundException) { continue; }
                     catch (FileNotFoundException) { continue; }
-                    catch (Exception error) when (IsFileError(error)) { group.Skipped++; continue; }
-                    if (canonical == null) { group.Skipped++; continue; }
+                    catch (Exception error) when (IsFileError(error)) { group.Skip(ScanError(error)); continue; }
+                    if (canonical == null) { group.Skip(ScanSkip.Unverified); continue; }
 
                     if (!Walk(canonical, root.Recursive, 0, path =>
                     {
@@ -164,10 +180,11 @@ namespace ClearC
                         try
                         {
                             var quick = new FileInfo(path);
-                            if (quick.LastWriteTimeUtc > cutoff || quick.CreationTimeUtc > cutoff) return true;
+                            if (quick.LastWriteTimeUtc > cutoff || quick.CreationTimeUtc > cutoff) { group.Recent++; return true; }
                             Native.FileStamp stamp;
-                            if (!Native.Inspect(path, pathBuffer, out stamp)) { group.Skipped++; return true; }
-                            if (stamp.Written > cutoffStamp || stamp.Created > cutoffStamp) return true;
+                            ScanSkip? reason = Native.Inspect(path, pathBuffer, out stamp);
+                            if (reason.HasValue) { group.Skip(reason.Value); return true; }
+                            if (stamp.Written > cutoffStamp || stamp.Created > cutoffStamp) { group.Recent++; return true; }
                             if (group.Files.Count == FileLimit)
                             {
                                 group.Limited = true;
@@ -177,9 +194,9 @@ namespace ClearC
                             group.Files.Add(new FileCandidate(path, stamp));
                             group.Bytes += stamp.Size;
                         }
-                        catch (Exception error) when (IsFileError(error)) { group.Skipped++; }
+                        catch (Exception error) when (IsFileError(error)) { group.Skip(ScanError(error)); }
                         return true;
-                    }, () => group.Skipped++, token)) break;
+                    }, group.Skip, token)) break;
                 }
             }
             return result.ToArray();
@@ -269,7 +286,7 @@ namespace ClearC
                 }
                 catch (Exception error) when (IsFileError(error)) { result.Skipped++; }
                 return true;
-            }, () => result.Skipped++, token);
+            }, _ => result.Skipped++, token);
             result.Files.AddRange(largest.Reverse());
             result.Folders.AddRange(buckets.OrderByDescending(entry => entry.Value).ThenBy(entry => entry.Key, StringComparer.Ordinal)
                 .Take(LargeLimit).Select(entry => new LargeFile(entry.Key, entry.Value)));
@@ -304,7 +321,7 @@ namespace ClearC
                 }
                 catch (Exception error) when (IsFileError(error)) { result.Skipped++; }
                 return true;
-            }, () => result.Skipped++, token);
+            }, _ => result.Skipped++, token);
 
             int total = bySize.Values.Where(files => files.Count > 1).Sum(files => files.Count), done = 0;
             var bytes = new byte[128 * 1024];
