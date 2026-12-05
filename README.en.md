@@ -20,6 +20,12 @@
 
 Switch between English and Simplified Chinese using the top-right button. Regular scans run without administrator privileges. The executable is unsigned.
 
+## Low disk space
+
+ClearC opens **Space rescue** when C: has 5 GiB or less free. **Clean system files** opens elevated Windows Disk Cleanup, which estimates eligible update, Delivery Optimization and old installation files. When it closes, ClearC reports the observed change in free space. **Windows Storage** and **Find largest folders** help locate large applications, user data and individual files.
+
+**Inspect system storage** measures the C: Recycle Bin, previous installations, Windows Update downloads, error reports, the Windows Installer cache, hibernation and paging files. The measured sizes describe disk usage. Windows calculates eligible reclaimable space separately. Partially readable directories show a skip count, and Advanced cleanup previews break out retention and skip reasons.
+
 ## Features
 
 | Feature | What it does |

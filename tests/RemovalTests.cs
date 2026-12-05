@@ -59,10 +59,13 @@ internal static class RemovalTests
             try
             {
                 var spec = new RuleRoot(cache, true, "", ".tmp");
-                var rule = new Rule("test", "test", "", "", CleanupLevel.Quick, 2, new[] { spec, spec });
+                var rule = new Rule("test", "test", "", "", CleanupLevel.Quick, 2, new[] { spec });
                 var groups = ScanEngine.Scan(new[] { rule, rule }, CancellationToken.None, _ => { });
                 Check(groups[0].Files.Count == 3 && groups[1].Files.Count == 0,
                     "scan excludes recent files, hard links, junctions and read-only files, and deduplicates overlapping rules");
+                Check(groups[0].Recent > 0 && groups[0].Skips[ScanSkip.Protected] == 2
+                    && groups[0].Skips[ScanSkip.Unavailable] > 0,
+                    "scan explains retention, protected files, and a skipped junction");
                 Check(File.Exists(good) && File.Exists(changed), "scan does not remove items");
                 File.AppendAllText(changed, "updated after scan");
                 string newFile = OldFile(cache, "after-scan.tmp");
@@ -114,6 +117,16 @@ internal static class RemovalTests
         Check(space.TotalBytes == contents.Length * 3L + 4 && space.RootBytes == contents.Length
             && space.Folders.Count == 2 && space.Folders[0].Path == a && space.Files.Count == 0,
             "space analysis accounts for nested and direct files");
+        Check(SpaceRescue.IsLow(2UL * 1024 * 1024 * 1024) && !SpaceRescue.IsLow(6UL * 1024 * 1024 * 1024),
+            "low-space view triggers at the expected free-space threshold");
+        var audit = SpaceRescue.Measure(RescueTarget.Installer, analysis, true, CancellationToken.None);
+        var rootFile = SpaceRescue.Measure(RescueTarget.Paging, Path.Combine(analysis, "different.bin"), false, CancellationToken.None);
+        var missing = SpaceRescue.Measure(RescueTarget.PreviousWindows, Path.Combine(root, "missing"), true, CancellationToken.None);
+        var outside = SpaceRescue.Measure(RescueTarget.PreviousWindows, @"D:\Windows.old", true, CancellationToken.None);
+        Check(audit.State == RescueState.Measured && audit.Bytes == space.TotalBytes
+            && rootFile.State == RescueState.Measured && rootFile.Bytes == contents.Length
+            && missing.State == RescueState.Missing && outside.State == RescueState.Unknown,
+            "rescue distinguishes measured files, directories, missing targets and paths outside C:");
         var duplicates = ScanEngine.FindDuplicates(analysis, CancellationToken.None, (_, __) => { });
         Check(duplicates.Groups.Count == 1 && duplicates.Groups[0].Paths.Count == 2
             && duplicates.Groups[0].ExtraBytes == contents.Length

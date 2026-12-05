@@ -162,16 +162,21 @@ namespace ClearC
             }
         }
 
-        internal static bool Inspect(string path, StringBuilder buffer, out FileStamp stamp)
+        internal static ScanSkip? Inspect(string path, StringBuilder buffer, out FileStamp stamp)
         {
             stamp = new FileStamp();
-            if (!OnDrive(path)) return false;
+            if (!OnDrive(path)) return ScanSkip.Unverified;
             using (var handle = CreateFileW(@"\\?\" + path, ReadAttributes, ShareAll, IntPtr.Zero,
                 OpenExisting, OpenReparse, IntPtr.Zero))
             {
-                return !handle.IsInvalid && GetFileInformationByHandle(handle, out stamp)
-                    && ((FileAttributes)stamp.Attributes & Protected) == 0 && stamp.Links == 1
-                    && ExactPath(handle, path, buffer);
+                if (handle.IsInvalid || !GetFileInformationByHandle(handle, out stamp))
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    return error == 5 || error == 32 || error == 33 ? ScanSkip.Access : ScanSkip.Unverified;
+                }
+                if (((FileAttributes)stamp.Attributes & Unavailable) != 0) return ScanSkip.Unavailable;
+                if (((FileAttributes)stamp.Attributes & Protected) != 0 || stamp.Links != 1) return ScanSkip.Protected;
+                return ExactPath(handle, path, buffer) ? (ScanSkip?)null : ScanSkip.Unverified;
             }
         }
 

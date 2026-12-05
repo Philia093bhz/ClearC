@@ -9,5 +9,6 @@
     <Compile Include="../src/Native.cs" Link="Native.cs" />
     <Compile Include="../src/Rules.cs" Link="Rules.cs" />
     <Compile Include="../src/ScanEngine.cs" Link="ScanEngine.cs" />
+    <Compile Include="../src/SpaceRescue.cs" Link="SpaceRescue.cs" />
   </ItemGroup>
 </Project>
