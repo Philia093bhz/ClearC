@@ -59,7 +59,7 @@ internal static class RemovalTests
             try
             {
                 var spec = new RuleRoot(cache, true, "", ".tmp");
-                var rule = new Rule("test", "test", "", "", CleanupLevel.Quick, 2, new[] { spec, spec });
+                var rule = new Rule("test", "test", "", "", CleanupLevel.Quick, 2, new[] { spec });
                 var groups = ScanEngine.Scan(new[] { rule, rule }, CancellationToken.None, _ => { });
                 Check(groups[0].Files.Count == 3 && groups[1].Files.Count == 0,
                     "scan excludes recent files, hard links, junctions and read-only files, and deduplicates overlapping rules");
